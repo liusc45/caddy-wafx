@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What This Project Is
 
-A [Caddy Server](https://github.com/caddyserver/caddy) plugin that integrates [Chaitin SafeLine](https://github.com/chaitin/SafeLine) as a WAF backend engine. HTTP requests are forwarded to one or more t1k engine instances over TCP for threat detection; blocked requests receive an intercept response.
+Apache-2.0 fork of [W0n9/caddy_waf_t1k](https://github.com/W0n9/caddy_waf_t1k), module `github.com/liusc45/caddy-wafx`. One HTTP handler (`wafx`) can run Coraza + OWASP CRS, the existing T1K/SafeLine client, or both (Coraza first, then T1K). The original `waf_chaitin` directive is unchanged. No SafeLine proprietary code is included.
 
 ## Build Commands
 
@@ -16,21 +16,21 @@ go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
 
 # Build a Caddy binary with this plugin embedded
 xcaddy build \
-  --with github.com/W0n9/caddy_waf_t1k \
-  --replace github.com/chaitin/t1k-go=github.com/w0n9/t1k-go@latest
+  --with github.com/liusc45/caddy-wafx \
+  --replace github.com/chaitin/t1k-go=github.com/w0n9/t1k-go@v1.5.10
 
 # Build from local checkout (development)
 xcaddy build \
-  --with github.com/W0n9/caddy_waf_t1k=. \
-  --replace github.com/chaitin/t1k-go=./src/t1k-go \
+  --with github.com/liusc45/caddy-wafx=. \
+  --replace github.com/chaitin/t1k-go=github.com/w0n9/t1k-go@v1.5.10 \
   --output ./build/caddy
 ```
 
 ## Test / Lint Commands
 
 ```bash
-# Compile check (no real unit tests exist yet)
-go test ./...
+# Unit tests (Coraza SQLi/XSS, CRS, T1K pool). No detector required.
+CGO_ENABLED=0 go test ./...
 
 # Verify module consistency
 go mod tidy
@@ -41,15 +41,16 @@ go mod verify
 
 - Root module is the Caddy plugin; `src/t1k-go`, `src/caddy`, and `src/xcaddy` are adjacent source checkouts for local dependency/reference work, not plugin packages.
 - Local development/testing should prefer the local `src/t1k-go` checkout; if a remote `t1k-go` tag is needed, ask the human which tag to use instead of hard-coding one.
-- `go test ./...` is a compile check only; request detection behavior requires a reachable SafeLine/t1k engine at each `waf_engine_addr`.
+- `go test ./...` covers Coraza (including embedded CRS) and the T1K pool. A live SafeLine detector is only needed to exercise real T1K detection.
 
 ## Architecture
 
-Five core source files plus metrics/error helpers:
+Core source files plus metrics/error helpers:
 
 | File | Responsibility |
 |------|---------------|
 | `waf.go` | Module registration, `Engine` wrapper struct (self-contained health: `fail()`/`Destruct()`), `Provision` (acquire Engines from the registry), `ServeHTTP` (detect + block + metrics), `Cleanup` (release registry references), error classification (`isEngineError`) |
+| `wafx.go` | `http.handlers.wafx`: Coraza (request phases) then optional T1K, JSONL decisions, CRS via `load_owasp_crs` |
 | `engine_pool.go` | Process-wide, reference-counted Engine registry (`caddy.UsagePool`): `engineKey` (address + all pool/health params), `acquireEngine`/`releaseEngine` (the registry invokes `Engine.Destruct()` on final release) |
 | `caddyfile.go` | Caddyfile directive parsing (`waf_chaitin { ... }`) |
 | `load_balancer.go` | `Selector` interface + `RandomSelection` / `RoundRobinSelection` implementations (skip unhealthy engines) |
@@ -116,7 +117,7 @@ waf_chaitin {
 
 ## Caddy Module IDs
 
-- Handler: `http.handlers.waf_chaitin`
+- Handlers: `http.handlers.wafx` (Coraza and/or T1K), `http.handlers.waf_chaitin` (T1K only, unchanged)
 - Selection policies namespace: `http.waf_chaitin.selection_policies`
   - `http.waf_chaitin.selection_policies.random`
   - `http.waf_chaitin.selection_policies.round_robin`

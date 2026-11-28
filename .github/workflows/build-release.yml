@@ -17,8 +17,8 @@ name: Build and Release
 env:
   GO_VERSION: "1.27.3"
   XCADDY_VERSION: "latest"
-  RELEASE_NAME: caddy-waf-t1k
-  CADDY_WAF_MODULE: github.com/W0n9/caddy_waf_t1k
+  RELEASE_NAME: caddy-wafx
+  CADDY_WAF_MODULE: github.com/liusc45/caddy-wafx
 
 jobs:
   build:
@@ -69,6 +69,7 @@ jobs:
             --output build/caddy-check
 
           ./build/caddy-check list-modules | grep -F "http.handlers.waf_chaitin"
+          ./build/caddy-check list-modules | grep -F "http.handlers.wafx"
 
   release:
     name: Release Linux Binary

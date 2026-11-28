@@ -35,9 +35,14 @@ var wafMetrics = struct {
 	connectionErrors *prometheus.CounterVec
 	poolEvents       *prometheus.CounterVec
 	oversizeRequests prometheus.Counter
+	engineRequests   *prometheus.CounterVec
+	engineDuration   *prometheus.HistogramVec
 }{}
 
 func initWAFMetrics(registry *prometheus.Registry) {
+	if registry == nil {
+		return
+	}
 	const ns, sub = "caddy", "waf"
 
 	wafMetrics.once.Do(func() {
@@ -111,6 +116,21 @@ func initWAFMetrics(registry *prometheus.Registry) {
 			Name:      "oversize_requests_total",
 			Help:      "Total requests whose body was truncated for WAF detection.",
 		})
+
+		wafMetrics.engineRequests = prometheus.NewCounterVec(prometheus.CounterOpts{
+			Namespace: ns,
+			Subsystem: sub,
+			Name:      "engine_requests_total",
+			Help:      "Decisions by detection engine (coraza or t1k).",
+		}, []string{"engine", "action"})
+
+		wafMetrics.engineDuration = prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Namespace: ns,
+			Subsystem: sub,
+			Name:      "engine_detect_duration_seconds",
+			Help:      "Detection latency by engine (coraza or t1k).",
+			Buckets:   prometheus.DefBuckets,
+		}, []string{"engine"})
 	})
 
 	logger := caddy.Log().Named("waf.metrics")
@@ -128,6 +148,8 @@ func initWAFMetrics(registry *prometheus.Registry) {
 		{name: "connection_errors_total", collector: wafMetrics.connectionErrors},
 		{name: "pool_events_total", collector: wafMetrics.poolEvents},
 		{name: "oversize_requests_total", collector: wafMetrics.oversizeRequests},
+		{name: "engine_requests_total", collector: wafMetrics.engineRequests},
+		{name: "engine_detect_duration_seconds", collector: wafMetrics.engineDuration},
 	} {
 		if err := registry.Register(metric.collector); err != nil {
 			var alreadyRegisteredErr prometheus.AlreadyRegisteredError
@@ -299,6 +321,16 @@ func (u *globalMetricsUpdater) syncPoolEvents(engine *Engine, stats t1k.PoolStat
 // recordConnectionError increments the per-Engine connection-error counter for
 // reason. A shared Engine counts once per address regardless of which instance
 // the request passed through.
+// recordEngineRequest counts one decision for engine (coraza or t1k).
+func recordEngineRequest(engine, action string) {
+	wafMetrics.engineRequests.WithLabelValues(engine, action).Inc()
+}
+
+// recordEngineDuration records one detection latency sample for engine.
+func recordEngineDuration(engine string, seconds float64) {
+	wafMetrics.engineDuration.WithLabelValues(engine).Observe(seconds)
+}
+
 func recordConnectionError(engine, reason string) {
 	wafMetrics.connectionErrors.With(prometheus.Labels{
 		"engine": engine,
