@@ -22,7 +22,12 @@ func (m *CaddyWAF) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 	if !d.Next() {
 		return d.Err("expected tokens")
 	}
+	return m.unmarshalBlock(d)
+}
 
+// unmarshalBlock parses the body of a waf_chaitin directive or a wafx t1k
+// block. The dispenser is positioned on the directive token.
+func (m *CaddyWAF) unmarshalBlock(d *caddyfile.Dispenser) error {
 	for nesting := d.Nesting(); d.NextBlock(nesting); {
 		switch d.Val() {
 		case "waf_engine_addr":

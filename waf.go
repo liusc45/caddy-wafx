@@ -154,6 +154,12 @@ type CaddyWAF struct {
 	// Connection pool (tests only).
 	poolFactory func(*t1k.PoolConfig) (*t1k.ChannelPool, error)
 
+	// detectOnly logs a T1K block and continues. wafx sets it; waf_chaitin does not.
+	detectOnly bool
+
+	// decisionHook, when set by wafx, observes each terminal T1K action.
+	decisionHook func(action string, r *http.Request, info decisionInfo)
+
 	WafEngineAddrs []string `json:"waf_engine_addrs,omitempty"` // WAF Engine address, expects a URL or IP address
 
 	// Multiple WAF engine pools
@@ -405,7 +411,7 @@ func (m *CaddyWAF) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyh
 			zap.String("path", r.URL.Path),
 			zap.String("method", r.Method),
 			zap.Error(err))
-		wafMetrics.requestsTotal.WithLabelValues("error").Inc()
+		m.countRequest("error", r, decisionInfo{})
 		return next.ServeHTTP(w, r)
 	}
 
@@ -417,27 +423,34 @@ func (m *CaddyWAF) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyh
 				m.logger.Warn("all WAF engines unavailable, request passed through",
 					zap.String("path", r.URL.Path),
 					zap.String("method", r.Method))
-				wafMetrics.requestsTotal.WithLabelValues("failopen").Inc()
+				m.countRequest("failopen", r, decisionInfo{})
 			} else {
 				m.logger.Error("no remaining WAF engines after detect failures, request passed through",
 					zap.String("path", r.URL.Path),
 					zap.String("method", r.Method),
 					zap.Int("tried", len(tried)))
-				wafMetrics.requestsTotal.WithLabelValues("error").Inc()
+				m.countRequest("error", r, decisionInfo{})
 			}
 			return next.ServeHTTP(w, r)
 		}
 
 		start := time.Now()
 		result, err := engine.DetectHttpRequest(newDetectionRequest())
-		wafMetrics.detectDuration.WithLabelValues(engine.addr).Observe(time.Since(start).Seconds())
+		elapsed := time.Since(start).Seconds()
+		wafMetrics.detectDuration.WithLabelValues(engine.addr).Observe(elapsed)
+		recordEngineDuration("t1k", elapsed)
 
 		if err == nil {
 			if result.Blocked() {
-				wafMetrics.requestsTotal.WithLabelValues("blocked").Inc()
+				info := decisionInfo{EventID: result.EventID(), Status: http.StatusNotImplemented}
+				if m.detectOnly {
+					m.countRequest("detect_only", r, info)
+					return next.ServeHTTP(w, r)
+				}
+				m.countRequest("blocked", r, info)
 				return m.redirectIntercept(w, result)
 			}
-			wafMetrics.requestsTotal.WithLabelValues("passed").Inc()
+			m.countRequest("passed", r, decisionInfo{})
 			return next.ServeHTTP(w, r)
 		}
 
@@ -449,7 +462,7 @@ func (m *CaddyWAF) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyh
 				zap.String("path", r.URL.Path),
 				zap.String("method", r.Method),
 				zap.Error(err))
-			wafMetrics.requestsTotal.WithLabelValues("error").Inc()
+			m.countRequest("error", r, decisionInfo{})
 			return next.ServeHTTP(w, r)
 		}
 
@@ -472,12 +485,22 @@ func (m *CaddyWAF) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyh
 			continue
 		}
 
-		wafMetrics.requestsTotal.WithLabelValues("error").Inc()
+		m.countRequest("error", r, decisionInfo{})
 		return next.ServeHTTP(w, r)
 	}
 
-	wafMetrics.requestsTotal.WithLabelValues("error").Inc()
+	m.countRequest("error", r, decisionInfo{})
 	return next.ServeHTTP(w, r)
+}
+
+// countRequest records a terminal T1K action on the legacy counter and the
+// per-engine counter, then notifies wafx when a decision hook is set.
+func (m *CaddyWAF) countRequest(action string, r *http.Request, info decisionInfo) {
+	wafMetrics.requestsTotal.WithLabelValues(action).Inc()
+	recordEngineRequest("t1k", action)
+	if m.decisionHook != nil {
+		m.decisionHook(action, r, info)
+	}
 }
 
 // Cleanup releases the shared Engines this instance acquired at provisioning
